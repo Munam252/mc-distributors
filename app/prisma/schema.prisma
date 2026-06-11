@@ -1,0 +1,514 @@
+// M&C Distributors — Prisma schema
+// Foundation tables for Phase 1 MVP.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────
+
+enum UserRole {
+  ADMIN
+  SALESMAN
+  ACCOUNTANT
+  WAREHOUSE
+}
+
+enum PartyType {
+  RETAIL
+  WHOLESALE
+}
+
+enum PaymentMode {
+  CASH
+  CREDIT
+  ONLINE
+  COUNTER
+}
+
+// Recovery (incoming payments) is a different domain from sales payment modes —
+// you can't receive payment as "CREDIT", but you can receive a cheque.
+enum RecoveryMode {
+  CASH
+  ONLINE
+  CHEQUE
+}
+
+enum InvoiceStatus {
+  POSTED      // normal active invoice
+  RETURNED    // fully returned
+  CANCELLED   // voided
+}
+
+enum OrderStatus {
+  BOOKED      // salesman booked it in the field; pending review
+  APPROVED    // admin/accountant cleared it; warehouse can dispatch
+  DISPATCHED  // warehouse picked batches + sent out; invoice exists
+  DELIVERED   // salesman confirmed handover to customer
+  CANCELLED   // voided pre-dispatch
+}
+
+enum CommissionModel {
+  FLAT        // simple % of net sales
+  TIERED      // % based on achievement vs target
+  HYBRID      // % on sales + % on recovery + target bonus
+}
+
+enum LedgerRefType {
+  INVOICE
+  PAYMENT
+  RETURN
+  OPENING_BALANCE
+  ADJUSTMENT
+}
+
+// ─────────────────────────────────────────────
+// USERS — staff accounts (admin, salesman, accountant, warehouse)
+// ─────────────────────────────────────────────
+
+model User {
+  id            String     @id @default(uuid())
+  name          String
+  email         String     @unique
+  passwordHash  String     @map("password_hash")
+  roles         UserRole[] // multi-role: one user can hold several hats simultaneously
+  route         String?    // route assignment (relevant for salesmen)
+  monthlyTarget Decimal?   @db.Decimal(12, 2) @map("monthly_target")  // sales target (salesmen only)
+  active        Boolean    @default(true)
+  createdAt     DateTime   @default(now()) @map("created_at")
+  updatedAt     DateTime   @updatedAt @map("updated_at")
+
+  invoicesCreated        Invoice[]      @relation("InvoiceCreatedBy")
+  invoicesAsSalesman     Invoice[]      @relation("InvoiceSalesman")
+  invoiceItemsAsSalesman InvoiceItem[]  @relation("InvoiceItemSalesman")
+  paymentsRecorded       Payment[]
+  returnsCreated         SalesReturn[]
+  expiryEventsLogged     ExpiryLog[]
+  ordersBooked           Order[]        @relation("OrderSalesman")
+  ordersApproved         Order[]        @relation("OrderApprovedBy")
+  ordersDispatched       Order[]        @relation("OrderDispatchedBy")
+  ordersCancelled        Order[]        @relation("OrderCancelledBy")
+
+  @@map("users")
+}
+
+// ─────────────────────────────────────────────
+// PARTIES — customers (retail walk-ins + wholesale credit shops)
+// ─────────────────────────────────────────────
+
+model Party {
+  id             String    @id @default(uuid())
+  name           String
+  phone          String?
+  address        String?
+  type           PartyType
+  route          String?
+  // Regulatory / printed-invoice fields (Pakistani pharma)
+  region         String?   // larger geo grouping, distinct from delivery route
+  licenseNo      String?   @map("license_no")
+  licenseExpiry  DateTime? @db.Date @map("license_expiry")
+  ntn            String?   // National Tax Number
+  nic            String?   // National Identity Card
+  gst            String?
+  filer          Boolean   @default(false)
+  // Financials
+  creditLimit    Decimal   @default(0) @db.Decimal(12, 2) @map("credit_limit")
+  openingBalance Decimal   @default(0) @db.Decimal(12, 2) @map("opening_balance")
+  balance        Decimal   @default(0) @db.Decimal(12, 2)  // current outstanding
+  active         Boolean   @default(true)
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  invoices       Invoice[]
+  payments       Payment[]
+  ledgerEntries  LedgerEntry[]
+  salesReturns   SalesReturn[]
+  orders         Order[]
+
+  @@index([route])
+  @@index([type])
+  @@map("parties")
+}
+
+// ─────────────────────────────────────────────
+// PRODUCTS — catalogue items (e.g., medicines, FMCG SKUs)
+// ─────────────────────────────────────────────
+
+model Product {
+  id             String   @id @default(uuid())
+  name           String
+  unit           String   // e.g. "tablet", "bottle", "pack"
+  // Printed-invoice fields
+  code           String?  // short item code shown on invoices, e.g. "053"
+  pack           String?  // pack size shown on SSR, e.g. "25'S", "60ML", "2x3'S"
+  tradePrice     Decimal? @db.Decimal(12, 2) @map("trade_price")    // MRP / list price
+  manufacturerId String?  @map("manufacturer_id")                    // links to Manufacturer
+  // Product group (sub-category within a manufacturer, e.g. "SHARQ" within Geofman)
+  groupName      String?  @map("group_name")
+  groupCode      String?  @map("group_code")
+  // Financials
+  retailPrice    Decimal  @db.Decimal(12, 2) @map("retail_price")
+  wholesalePrice Decimal  @db.Decimal(12, 2) @map("wholesale_price")
+  reorderLevel   Int      @default(0) @map("reorder_level")
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  manufacturer Manufacturer? @relation(fields: [manufacturerId], references: [id], onDelete: SetNull)
+  batches      Batch[]
+  invoiceItems InvoiceItem[]
+  returnItems  SalesReturnItem[]
+  orderItems   OrderItem[]
+
+  @@index([manufacturerId])
+  @@map("products")
+}
+
+// ─────────────────────────────────────────────
+// MANUFACTURERS — brand owners / suppliers / principals we buy stock FROM.
+// Counterpart to Party (who we sell TO).
+// ─────────────────────────────────────────────
+
+model Manufacturer {
+  id                String    @id @default(uuid())
+  name              String
+  code              String?   // short code shown on printed invoices (e.g. "30")
+  phone             String?
+  email             String?
+  address           String?
+  // Regulatory (Pakistan)
+  ntn               String?   // National Tax Number
+  stn               String?   // Sales Tax Number
+  licenseNo         String?   @map("license_no")
+  licenseExpiry     DateTime? @db.Date @map("license_expiry")
+  // Commercial terms
+  paymentTermsDays  Int       @default(30) @map("payment_terms_days")  // days of credit they extend
+  notes             String?
+  active            Boolean   @default(true)
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  products Product[]
+
+  @@index([name])
+  @@map("manufacturers")
+}
+
+// ─────────────────────────────────────────────
+// BATCHES — batch-wise stock with expiry (critical for pharma)
+// ─────────────────────────────────────────────
+
+model Batch {
+  id         String   @id @default(uuid())
+  productId  String   @map("product_id")
+  batchNo    String   @map("batch_no")
+  expiryDate DateTime @db.Date @map("expiry_date")
+  qtyInStock Int      @default(0) @map("qty_in_stock")
+  costPrice  Decimal  @db.Decimal(12, 2) @map("cost_price")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  product       Product            @relation(fields: [productId], references: [id], onDelete: Cascade)
+  invoiceItems  InvoiceItem[]
+  returnItems   SalesReturnItem[]
+  expiryEvents  ExpiryLog[]
+
+  @@unique([productId, batchNo])
+  @@index([expiryDate])
+  @@map("batches")
+}
+
+// ─────────────────────────────────────────────
+// INVOICES — sales records (the centre of Reports 1 & 4)
+// ─────────────────────────────────────────────
+
+model Invoice {
+  id          String        @id @default(uuid())
+  invoiceNo   String        @unique @map("invoice_no")  // e.g. INV-2026-0001
+  partyId     String        @map("party_id")
+  salesmanId  String?       @map("salesman_id")          // primary salesman (last one to book); per-line attribution on InvoiceItem
+  createdById String        @map("created_by_id")
+  type        PartyType     // RETAIL / WHOLESALE, copied from party at time of sale
+  paymentMode PaymentMode   @map("payment_mode")
+  subtotal    Decimal       @db.Decimal(12, 2)           // sum of line amounts
+  discount    Decimal       @default(0) @db.Decimal(12, 2)
+  taxAmount   Decimal       @default(0) @db.Decimal(12, 2) @map("tax_amount")  // 236H withholding
+  total       Decimal       @db.Decimal(12, 2)           // subtotal - discount + tax
+  date        DateTime      @default(now())
+  dueDate     DateTime?     @db.Date @map("due_date")
+  status      InvoiceStatus @default(POSTED)
+  notes       String?
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  party     Party         @relation(fields: [partyId],     references: [id])
+  salesman  User?         @relation("InvoiceSalesman",     fields: [salesmanId],  references: [id])
+  createdBy User          @relation("InvoiceCreatedBy",    fields: [createdById], references: [id])
+  items     InvoiceItem[]
+  returns   SalesReturn[]
+  orders    Order[]                                                                 // many orders can roll into one invoice
+
+  @@index([date])
+  @@index([partyId])
+  @@index([salesmanId])
+  @@index([status])
+  @@map("invoices")
+}
+
+model InvoiceItem {
+  id          String  @id @default(uuid())
+  invoiceId   String  @map("invoice_id")
+  productId   String  @map("product_id")
+  batchId     String  @map("batch_id")
+  // Per-line attribution — supports the "multi-salesman, one invoice" pattern.
+  // orderId points to the source order line came from; salesmanId is denormalised
+  // for fast commission rollups.
+  orderId     String? @map("order_id")
+  salesmanId  String? @map("salesman_id")
+  qty       Int
+  rate      Decimal @db.Decimal(12, 2)  // per-unit selling price
+  costPrice Decimal @db.Decimal(12, 2) @map("cost_price")  // per-unit cost at sale time (for profit calc later)
+  amount    Decimal @db.Decimal(12, 2)  // qty * rate
+
+  invoice  Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  product  Product @relation(fields: [productId], references: [id])
+  batch    Batch   @relation(fields: [batchId],   references: [id])
+  order    Order?  @relation(fields: [orderId],    references: [id])
+  salesman User?   @relation("InvoiceItemSalesman", fields: [salesmanId], references: [id])
+
+  @@index([invoiceId])
+  @@index([productId])
+  @@index([batchId])
+  @@index([orderId])
+  @@index([salesmanId])
+  @@map("invoice_items")
+}
+
+// ─────────────────────────────────────────────
+// LEDGER — running account per party (debits = sales, credits = payments)
+// ─────────────────────────────────────────────
+
+model LedgerEntry {
+  id        String        @id @default(uuid())
+  partyId   String        @map("party_id")
+  refType   LedgerRefType @map("ref_type")
+  refId     String        @map("ref_id")             // FK-by-convention; not enforced because refType varies
+  debit     Decimal       @default(0) @db.Decimal(12, 2)
+  credit    Decimal       @default(0) @db.Decimal(12, 2)
+  balance   Decimal       @db.Decimal(12, 2)         // running balance after this entry
+  date      DateTime      @default(now())
+  notes     String?
+  createdAt DateTime      @default(now()) @map("created_at")
+
+  party Party @relation(fields: [partyId], references: [id])
+
+  @@index([partyId, date])
+  @@map("ledger_entries")
+}
+
+// ─────────────────────────────────────────────
+// PAYMENTS — money received from parties (Report 3 source)
+// ─────────────────────────────────────────────
+
+model Payment {
+  id           String       @id @default(uuid())
+  partyId      String       @map("party_id")
+  recordedById String       @map("recorded_by_id")
+  amount       Decimal      @db.Decimal(12, 2)
+  mode         RecoveryMode
+  chequeNo     String?      @map("cheque_no")  // populated when mode = CHEQUE
+  date         DateTime     @default(now())
+  notes        String?
+  createdAt    DateTime     @default(now()) @map("created_at")
+
+  party      Party @relation(fields: [partyId],      references: [id])
+  recordedBy User  @relation(fields: [recordedById], references: [id])
+
+  @@index([date])
+  @@index([partyId])
+  @@index([mode])
+  @@map("payments")
+}
+
+// ─────────────────────────────────────────────
+// SALES RETURNS — items brought back by customer (Report 4: Sales Return line)
+// ─────────────────────────────────────────────
+
+model SalesReturn {
+  id          String   @id @default(uuid())
+  returnNo    String   @unique @map("return_no")        // e.g. RET-2026-0001
+  invoiceId   String   @map("invoice_id")
+  partyId     String   @map("party_id")                  // copied from invoice for fast filtering
+  createdById String   @map("created_by_id")
+  total       Decimal  @db.Decimal(12, 2)
+  date        DateTime @default(now())
+  notes       String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  invoice   Invoice            @relation(fields: [invoiceId],   references: [id])
+  party     Party              @relation(fields: [partyId],     references: [id])
+  createdBy User               @relation(fields: [createdById], references: [id])
+  items     SalesReturnItem[]
+
+  @@index([date])
+  @@index([invoiceId])
+  @@index([partyId])
+  @@map("sales_returns")
+}
+
+model SalesReturnItem {
+  id        String  @id @default(uuid())
+  returnId  String  @map("return_id")
+  productId String  @map("product_id")
+  batchId   String  @map("batch_id")
+  qty       Int
+  rate      Decimal @db.Decimal(12, 2)
+  costPrice Decimal @db.Decimal(12, 2) @map("cost_price")  // snapshotted from invoice item for profit calc
+  amount    Decimal @db.Decimal(12, 2)
+
+  return  SalesReturn @relation(fields: [returnId],  references: [id], onDelete: Cascade)
+  product Product     @relation(fields: [productId], references: [id])
+  batch   Batch       @relation(fields: [batchId],   references: [id])
+
+  @@index([returnId])
+  @@index([batchId])
+  @@map("sales_return_items")
+}
+
+// ─────────────────────────────────────────────
+// EXPIRY LOG — damage / company returns / writeoffs (Report 2 source)
+// ─────────────────────────────────────────────
+
+enum ExpiryEventType {
+  DAMAGED               // stock damaged in storage/handling — write-off
+  RETURNED_TO_COMPANY   // sent back to supplier for credit
+  LOSS                  // expired/lost without recovery
+}
+
+model ExpiryLog {
+  id           String          @id @default(uuid())
+  batchId      String          @map("batch_id")
+  recordedById String          @map("recorded_by_id")
+  type         ExpiryEventType
+  qty          Int
+  value        Decimal         @db.Decimal(12, 2)  // qty * cost at time of event
+  date         DateTime        @default(now())
+  notes        String?
+  createdAt    DateTime        @default(now()) @map("created_at")
+
+  batch      Batch @relation(fields: [batchId],      references: [id])
+  recordedBy User  @relation(fields: [recordedById], references: [id])
+
+  @@index([date])
+  @@index([type])
+  @@index([batchId])
+  @@map("expiry_log")
+}
+
+// ─────────────────────────────────────────────
+// ORDERS — Salesman field-booking workflow (Phase 2)
+// BOOKED → APPROVED → DISPATCHED → DELIVERED   (or CANCELLED at any pre-dispatch stage)
+// At DISPATCHED, an Invoice is auto-created and stock is decremented in one transaction.
+// ─────────────────────────────────────────────
+
+model Order {
+  id          String      @id @default(uuid())
+  orderNo     String      @unique @map("order_no")    // e.g. ORD-2026-0001
+  partyId     String      @map("party_id")
+  salesmanId  String      @map("salesman_id")
+  status      OrderStatus @default(BOOKED)
+  notes       String?
+  // Forward link to the invoice this order rolled into when dispatched.
+  // Multiple orders can share the same invoice (consolidated dispatch).
+  invoiceId   String?     @map("invoice_id")
+
+  // Lifecycle timestamps
+  bookedAt     DateTime  @default(now()) @map("booked_at")
+  approvedAt   DateTime? @map("approved_at")
+  approvedById String?   @map("approved_by_id")
+  dispatchedAt   DateTime? @map("dispatched_at")
+  dispatchedById String?   @map("dispatched_by_id")
+  deliveredAt   DateTime? @map("delivered_at")
+  cancelledAt   DateTime? @map("cancelled_at")
+  cancelledById String?   @map("cancelled_by_id")
+  cancelReason  String?   @map("cancel_reason")
+
+  party        Party        @relation(fields: [partyId],       references: [id])
+  salesman     User         @relation("OrderSalesman",         fields: [salesmanId],     references: [id])
+  approvedBy   User?        @relation("OrderApprovedBy",       fields: [approvedById],   references: [id])
+  dispatchedBy User?        @relation("OrderDispatchedBy",     fields: [dispatchedById], references: [id])
+  cancelledBy  User?        @relation("OrderCancelledBy",      fields: [cancelledById],  references: [id])
+  invoice      Invoice?     @relation(fields: [invoiceId],     references: [id], onDelete: SetNull)
+  items        OrderItem[]
+  invoiceItems InvoiceItem[]                                 // back-relation: lines this order produced
+
+  @@index([status])
+  @@index([partyId])
+  @@index([salesmanId])
+  @@index([bookedAt])
+  @@index([invoiceId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id        String  @id @default(uuid())
+  orderId   String  @map("order_id")
+  productId String  @map("product_id")
+  qty       Int
+  rate      Decimal @db.Decimal(12, 2)   // suggested rate at booking; warehouse can confirm at dispatch
+
+  order   Order   @relation(fields: [orderId],   references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_items")
+}
+
+// ─────────────────────────────────────────────
+// COUNTERS — for atomic auto-numbered sequences (e.g. yearly invoice numbers)
+// ─────────────────────────────────────────────
+
+model Counter {
+  key   String @id  // e.g. "invoice-2026"
+  value Int    @default(0)
+
+  @@map("counters")
+}
+
+// ─────────────────────────────────────────────
+// COMMISSION CONFIG — single row, edited via Settings → Commission
+// ─────────────────────────────────────────────
+
+model CommissionConfig {
+  id              Int             @id @default(1)  // enforced single row by always upserting id=1
+  activeModel     CommissionModel @default(HYBRID) @map("active_model")
+
+  // Flat model — % of net sales
+  flatPct         Decimal @default(2.0) @db.Decimal(5, 2) @map("flat_pct")
+
+  // Tiered model — three brackets based on achievement vs target
+  tier1MinPct     Decimal @default(80)  @db.Decimal(5, 2) @map("tier1_min_pct")    // below this: 0
+  tier1Pct        Decimal @default(1.5) @db.Decimal(5, 2) @map("tier1_pct")
+  tier2MinPct     Decimal @default(100) @db.Decimal(5, 2) @map("tier2_min_pct")
+  tier2Pct        Decimal @default(2.5) @db.Decimal(5, 2) @map("tier2_pct")
+  tier3MinPct     Decimal @default(120) @db.Decimal(5, 2) @map("tier3_min_pct")
+  tier3Pct        Decimal @default(3.5) @db.Decimal(5, 2) @map("tier3_pct")
+
+  // Hybrid model — sales% + recovery% + bonus on achievement
+  hybridSalesPct    Decimal @default(1.0)  @db.Decimal(5, 2)  @map("hybrid_sales_pct")
+  hybridRecoveryPct Decimal @default(1.0)  @db.Decimal(5, 2)  @map("hybrid_recovery_pct")
+  hybridBonusAmount Decimal @default(2000) @db.Decimal(12, 2) @map("hybrid_bonus_amount")
+  hybridBonusMinPct Decimal @default(100)  @db.Decimal(5, 2)  @map("hybrid_bonus_min_pct")
+
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  @@map("commission_config")
+}

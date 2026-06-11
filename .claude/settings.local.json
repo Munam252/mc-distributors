@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(docker --version)",
+      "PowerShell(docker run --rm hello-world)",
+      "PowerShell($ts = Get-Date -Format \"yyyyMMddHHmmss\"; \"TS: $ts\"; New-Item -ItemType Directory -Force -Path \"prisma\\\\migrations\\\\${ts}_multi_role\" | Out-Null; \"${ts}_multi_role\")",
+      "PowerShell(try { $r = Invoke-WebRequest -Uri http://localhost:3000/parties -UseBasicParsing -MaximumRedirection 0 -ErrorAction Stop; \"PARTIES STATUS: $\\($r.StatusCode\\), len $\\($r.Content.Length\\)\" } catch { \"PARTIES: $\\([int]$_.Exception.Response.StatusCode\\), loc: $\\($_.Exception.Response.Headers.Location\\)\" }; try { $r = Invoke-WebRequest -Uri http://localhost:3000/parties/new -UseBasicParsing -MaximumRedirection 0 -ErrorAction Stop; \"NEW STATUS: $\\($r.StatusCode\\)\" } catch { \"NEW: $\\([int]$_.Exception.Response.StatusCode\\)\" }; try { $r = Invoke-WebRequest -Uri \"http://localhost:3000/parties/11111111-0000-0000-0000-000000000002\" -UseBasicParsing -MaximumRedirection 0 -ErrorAction Stop; \"DETAIL STATUS: $\\($r.StatusCode\\)\" } catch { \"DETAIL: $\\([int]$_.Exception.Response.StatusCode\\)\" })",
+      "Bash(npx prisma *)",
+      "Bash(powershell -NoProfile -Command \"Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Path 'D:\\\\External Projects\\\\Distribution System\\\\package-lock.json' -ErrorAction SilentlyContinue; Write-Output 'Cleaned'\")",
+      "Bash(npm run *)",
+      "Bash(powershell -NoProfile -Command \"Remove-Item 'scripts\\\\test-auth.ts' -ErrorAction SilentlyContinue; Write-Output 'Removed'\")",
+      "Bash(curl -s -o /dev/null -w \"HTTP %{http_code} in %{time_total}s\\\\n\" http://localhost:3000/login --max-time 15)"
+    ]
+  }
+}

@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+/* ─────────────────────────────────────────────
+   M&C Distributors — design tokens
+   Primary palette: deep emerald (#0d3b2e → #2d7a5f)
+   Background: stone-50 (warm off-white)
+   Font: Plus Jakarta Sans (body), JetBrains Mono (numbers/codes)
+   ───────────────────────────────────────────── */
+
+@theme inline {
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+
+  --color-brand-50:  #f0faf5;
+  --color-brand-100: #d8f1e3;
+  --color-brand-200: #b3e3cb;
+  --color-brand-300: #84cdac;
+  --color-brand-400: #54b189;
+  --color-brand-500: #2d7a5f;
+  --color-brand-600: #1f5e48;
+  --color-brand-700: #174a39;
+  --color-brand-800: #0d3b2e;
+  --color-brand-900: #082a21;
+}
+
+/* ─────────────────────────────────────────────
+   Print rules
+   - Hide app chrome (sidebar, topbar) and anything tagged data-print-hide
+   - Strip the page background so the printout uses paper white
+   - A4 page with sane margins
+   ───────────────────────────────────────────── */
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm 10mm;
+  }
+
+  /* Pages can opt into landscape via the .page-landscape class on a wrapper. */
+  .page-landscape {
+    page-break-before: always;
+  }
+  @page :first {
+    size: A4;
+  }
+
+  html, body {
+    background: #fff !important;
+  }
+
+  /* Hide the whole app shell during printing */
+  aside,                                    /* Sidebar */
+  header.h-16,                              /* Topbar (matches the Topbar's wrapper) */
+  [data-print-hide] {
+    display: none !important;
+  }
+
+  /* Expand main to fill the page, drop the padding the shell adds */
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  /* Page-break helpers (use as needed in printable views) */
+  .page-break-before { page-break-before: always; }
+  .page-break-after  { page-break-after:  always; }
+  .avoid-break       { page-break-inside: avoid;  }
+}
